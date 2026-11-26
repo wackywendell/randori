@@ -318,6 +318,7 @@ export default class Workspace extends View {
       if (this.phase === "closed") return;
       this.phase = "ready";
       this.actionError = e?.message || String(e);
+      console.log(`jj-workspace: ${this.actionError}`);
       this.input.focus();
       cx.notify();
     }

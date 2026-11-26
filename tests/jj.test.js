@@ -3,11 +3,12 @@ import './jj-config.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync as readSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync as readSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { identity, joinPath, readStatus, visible, errorWord } from '../mods/jj-spaces/jj.js';
+import { currentWorkspace } from '../mods/jj-finish/jj.js';
 import { readStack, readBookmarks, DEFAULT_BASE, DEFAULT_ID_LENGTH, readChange, readPair, filePattern, snapshot, STACK_LIMIT } from '../mods/jj-changes/jj.js';
 
 // Herdr's exec: resolves { code, stdout, stderr }, rejects when the program cannot start.
@@ -243,4 +244,20 @@ test('jj workspace remove keeps tracked edits, deletes ignored files and stops o
   release();
   assert.equal((await exec('jj', ['workspace', 'remove', 'w2'], { cwd: main, timeout: 10_000 })).code, 0);
   assert.equal(existsSync(w2), false);
+});
+
+test('currentWorkspace reports recorded root for moved workspaces and untracked status for forgotten ones', async t => {
+  const { temp, main, w1 } = fixture(t);
+  assert.deepEqual(await currentWorkspace(w1, null, io), { tracked: true, name: 'w1', recordedRoot: w1 });
+
+  const moved = path.join(temp, 'w1-renamed');
+  renameSync(w1, moved);
+  assert.deepEqual(await currentWorkspace(moved, null, io), { tracked: true, name: 'w1', recordedRoot: w1 });
+
+  const w2 = path.join(temp, 'w2');
+  jj(main, 'workspace', 'add', '--quiet', '--name', 'w2', w2);
+  jj(main, 'workspace', 'forget', '--quiet', 'w2');
+  const gone = await currentWorkspace(w2, null, io);
+  assert.equal(gone.tracked, false);
+  assert.equal(gone.name, 'w2');
 });

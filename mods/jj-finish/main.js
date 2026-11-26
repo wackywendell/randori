@@ -20,7 +20,7 @@ import {
   notify,
   checking,
 } from "herdr";
-import { identity, workspaces, machineOf, sameMachine, addressMachine, base, tilde } from "./jj.js";
+import { identity, workspaces, currentWorkspace, machineOf, sameMachine, addressMachine, base, tilde } from "./jj.js";
 import {
   isLiveTerminal,
   snapshotHerdr,
@@ -29,6 +29,8 @@ import {
   detectDrift,
   findNestedWorkspace,
   planCleanup,
+  diagnoseUnmatched,
+  plainErrorReport,
 } from "./core.js";
 
 const EXIT_POLL_MS = 100;
@@ -76,6 +78,7 @@ export default class Finish extends View {
     this.selectedIndex = 0;
     this.acknowledged = new Set();
     this.error = "";
+    this.errorInfo = null;
     this.step = "";
     this.waitHandle = null;
 
@@ -177,9 +180,7 @@ export default class Finish extends View {
       const scope = collectScopeFolders(initialSnap);
       if (!scope.ok) {
         if (this.phase === "closed") return;
-        this.phase = "error";
-        this.error = scope.error;
-        cx.notify();
+        this.setFatalError(plainErrorReport("Unable to finish workspace", scope.error), cx);
         return;
       }
 
@@ -215,9 +216,9 @@ export default class Finish extends View {
       }
 
       if (foundByRoot.size === 0) {
-        this.phase = "error";
-        this.error = firstErr || "No linked jj workspace found here.";
-        cx.notify();
+        const msg = firstErr || "No linked jj workspace found here.";
+        const title = firstErr ? "Could not inspect jj workspace" : "No linked jj workspace";
+        this.setFatalError(plainErrorReport(title, msg), cx);
         return;
       }
 
@@ -262,9 +263,26 @@ export default class Finish extends View {
       }
 
       if (rows.length === 0) {
-        this.phase = "error";
-        this.error = listErr || "jj did not report a recorded path for this workspace. Upgrade jj to 0.38+ or remove it manually.";
-        cx.notify();
+        const candidates = [...foundByRoot.values()];
+        const cand =
+          candidates.find((c) => scope.activeFolder && (scope.activeFolder === c.root || scope.activeFolder.startsWith(`${c.root}/`))) ??
+          candidates[0];
+        let current = null;
+        if (!listErr && cand) {
+          current = await currentWorkspace(cand.root, this.on, io).catch((e) => ({
+            error: e?.message || String(e),
+          }));
+          if (this.phase === "closed") return;
+        }
+        const report = diagnoseUnmatched({
+          root: cand?.root ?? "",
+          main: cand?.main ?? "",
+          list: cand ? listByMain.get(cand.main) ?? null : null,
+          listErr,
+          current,
+          userHome: this.userHome,
+        });
+        this.setFatalError(report, cx);
         return;
       }
 
@@ -274,14 +292,21 @@ export default class Finish extends View {
       this.selectedIndex = 0;
       this.phase = "confirm";
       this.error = "";
+      this.errorInfo = null;
       this.syncAcknowledged();
       cx.notify();
     } catch (e) {
       if (this.phase === "closed") return;
-      this.phase = "error";
-      this.error = e?.message || String(e);
-      cx.notify();
+      this.setFatalError(plainErrorReport("Unable to finish workspace", e?.message || String(e)), cx);
     }
+  }
+
+  setFatalError(report, cx) {
+    this.phase = "error";
+    this.errorInfo = report;
+    this.error = report.detail || report.title;
+    console.log(`jj-finish: ${report.title}: ${this.error}`);
+    cx.notify();
   }
 
   // Wait for every direct terminal address on `this.on` to leave `terminals()`.
@@ -436,6 +461,7 @@ export default class Finish extends View {
         this.acknowledged = new Set(e.allDirect.map((t) => t.address));
       }
       this.error = e?.message || String(e);
+      console.log(`jj-finish: ${row.name}: ${this.error}`);
       this.step = "";
       this.phase = "confirm";
       cx.notify();

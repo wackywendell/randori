@@ -244,3 +244,129 @@ export function planCleanup(snap, root, knownRoots = null) {
   }
   return { closeSpace: false, closePanes: affected };
 }
+
+// Single-quote a shell argument only when needed so copyable commands stay readable.
+export function shellArg(s) {
+  const str = String(s ?? "");
+  if (str && /^[A-Za-z0-9_./:@%+=,-]+$/.test(str)) return str;
+  return `'${str.replace(/'/g, "'\\''")}'`;
+}
+
+const UNSUPPORTED_ROOT_RE = /No such method|doesn't have a method|Method `root`|Keyword `root`|unknown keyword/i;
+
+function buildCopyText({ title, detail, rows = [], hint = "", command = "" }) {
+  const lines = [];
+  if (title) lines.push(title);
+  if (detail) lines.push(detail);
+  for (const r of rows) lines.push(`${r.label}: ${r.value}`);
+  if (hint) lines.push(hint);
+  if (command) lines.push(command);
+  return lines.join("\n");
+}
+
+export function plainErrorReport(title, detail, extra = {}) {
+  const report = {
+    kind: extra.kind ?? "error",
+    title: title || "Unable to finish workspace",
+    detail: detail || "",
+    rows: extra.rows ?? [],
+    hint: extra.hint ?? "",
+    command: extra.command ?? "",
+  };
+  return { ...report, copyText: buildCopyText(report) };
+}
+
+// Explain why a linked jj checkout found on disk could not be matched to a
+// recorded workspace root in `jj workspace list`.
+export function diagnoseUnmatched({ root = "", main = "", list = null, listErr = "", current = null, userHome = "" } = {}) {
+  const shownRoot = root ? tilde(root, userHome) : "";
+  const shownMain = main ? tilde(main, userHome) : "";
+  const repoName = main ? base(main) : "";
+  const errText = listErr || current?.error || "";
+
+  if (errText && UNSUPPORTED_ROOT_RE.test(errText)) {
+    return plainErrorReport(
+      "jj 0.38+ is required",
+      "This version of jj does not report workspace paths from jj workspace list. Upgrade jj to 0.38+ or remove the workspace manually.",
+      {
+        kind: "unsupported-jj",
+        rows: shownRoot ? [{ label: "Folder", value: shownRoot }] : [],
+      },
+    );
+  }
+
+  if (errText) {
+    return plainErrorReport("Could not inspect jj workspaces", errText, {
+      kind: "list-error",
+      rows: shownRoot ? [{ label: "Folder", value: shownRoot }] : [],
+    });
+  }
+
+  if (current?.tracked === true && current.recordedRoot && current.recordedRoot !== root) {
+    const shownRecorded = tilde(current.recordedRoot, userHome);
+    const name = current.name || base(current.recordedRoot);
+    const command = main && name ? `jj -R ${shellArg(main)} workspace forget -- ${shellArg(name)}` : "";
+    return plainErrorReport(
+      "Workspace folder moved",
+      `Workspace "${name}" is at ${shownRoot}, but jj records it at ${shownRecorded}. Because jj workspace remove deletes the recorded path, Finish cannot remove it automatically.`,
+      {
+        kind: "moved",
+        rows: [
+          { label: "Workspace", value: name },
+          { label: "On disk", value: shownRoot },
+          { label: "Recorded", value: shownRecorded },
+        ],
+        hint: "Rename the folder back to its recorded path to use Finish, or forget it in jj and delete the folder manually:",
+        command,
+      },
+    );
+  }
+
+  if (current?.tracked === false) {
+    const detail = current.name
+      ? `This folder points to ${repoName || "a jj repository"}, but workspace "${current.name}" is no longer tracked by jj (likely removed with jj workspace forget).`
+      : `This folder points to ${repoName || "a jj repository"}, but jj no longer lists it as an active workspace (likely removed with jj workspace forget).`;
+    return plainErrorReport("Workspace is no longer tracked by jj", detail, {
+      kind: "forgotten",
+      rows: [
+        ...(current.name ? [{ label: "Workspace", value: current.name }] : []),
+        ...(shownRoot ? [{ label: "On disk", value: shownRoot }] : []),
+        ...(shownMain ? [{ label: "Repository", value: shownMain }] : []),
+      ],
+      hint: "Close its terminals and delete the folder manually if you no longer need it.",
+    });
+  }
+
+  if (
+    (current?.tracked === true && !current.recordedRoot) ||
+    (Array.isArray(list) && list.length > 0 && list.every((w) => !w.path))
+  ) {
+    const name = current?.name || "";
+    const detail = name
+      ? `jj tracks workspace "${name}", but did not report a recorded path for it (for example, a workspace created before jj 0.38). Finish requires a recorded path before deleting a folder.`
+      : "jj did not report a recorded path for this workspace (for example, a workspace created before jj 0.38). Finish requires a recorded path before deleting a folder.";
+    const command = main && name ? `jj -R ${shellArg(main)} workspace forget -- ${shellArg(name)}` : "";
+    return plainErrorReport("No recorded path for this workspace", detail, {
+      kind: "no-recorded-path",
+      rows: [
+        ...(name ? [{ label: "Workspace", value: name }] : []),
+        ...(shownRoot ? [{ label: "On disk", value: shownRoot }] : []),
+      ],
+      hint: command ? "Forget it in jj and delete the folder manually:" : "Remove the workspace manually, or recreate it with jj 0.38+.",
+      command,
+    });
+  }
+
+  return plainErrorReport(
+    "Workspace not matched in repository",
+    `Could not match ${shownRoot || "this folder"} to a linked workspace recorded in ${repoName || "the repository"}.`,
+    {
+      kind: "unmatched",
+      rows: [
+        ...(shownRoot ? [{ label: "On disk", value: shownRoot }] : []),
+        ...(shownMain ? [{ label: "Repository", value: shownMain }] : []),
+      ],
+      hint: "Check jj workspace list in the main repository and remove it manually.",
+    },
+  );
+}

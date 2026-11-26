@@ -7,6 +7,8 @@ import {
   detectDrift,
   findNestedWorkspace,
   planCleanup,
+  shellArg,
+  diagnoseUnmatched,
 } from '../mods/jj-finish/core.js';
 
 test('snapshotHerdr and planAffected strictly isolate machines even when paths are identical', () => {
@@ -140,4 +142,73 @@ test('detectDrift and findNestedWorkspace catch new direct terminals and nested 
     inner: '/r/outer/sub/inner',
   });
   assert.equal(findNestedWorkspace('/r/outer', ['/r/outer', '/r/outer-sibling']), null);
+});
+
+test('shellArg leaves safe tokens unquoted and quotes spaces and single quotes', () => {
+  assert.equal(shellArg('randori-ui'), 'randori-ui');
+  assert.equal(shellArg('/Users/a/code/streams'), '/Users/a/code/streams');
+  assert.equal(shellArg('/Users/a/my repo'), "'/Users/a/my repo'");
+  assert.equal(shellArg("it's"), "'it'\\''s'");
+});
+
+test('diagnoseUnmatched distinguishes moved folders, forgotten workspaces, missing recorded paths, and pre-0.38 jj', () => {
+  const moved = diagnoseUnmatched({
+    root: '/home/u/.herdr/worktrees/streams/herdr-ui',
+    main: '/home/u/code/streams',
+    list: [
+      { name: 'default', path: '/home/u/code/streams', main: true },
+      { name: 'randori-ui', path: '/home/u/.herdr/worktrees/streams/randori-ui', main: false },
+    ],
+    current: { tracked: true, name: 'randori-ui', recordedRoot: '/home/u/.herdr/worktrees/streams/randori-ui' },
+    userHome: '/home/u',
+  });
+  assert.equal(moved.kind, 'moved');
+  assert.equal(moved.title, 'Workspace folder moved');
+  assert.match(moved.detail, /randori-ui/);
+  assert.match(moved.detail, /~\/\.herdr\/worktrees\/streams\/herdr-ui/);
+  assert.match(moved.detail, /~\/\.herdr\/worktrees\/streams\/randori-ui/);
+  assert.doesNotMatch(moved.detail, /0\.38/);
+  assert.equal(moved.command, 'jj -R /home/u/code/streams workspace forget -- randori-ui');
+
+  const forgotten = diagnoseUnmatched({
+    root: '/home/u/wt/gone',
+    main: '/home/u/code/streams',
+    list: [{ name: 'default', path: '/home/u/code/streams', main: true }],
+    current: { tracked: false, name: 'gone' },
+    userHome: '/home/u',
+  });
+  assert.equal(forgotten.kind, 'forgotten');
+  assert.match(forgotten.detail, /"gone"/);
+  assert.match(forgotten.detail, /jj workspace forget/i);
+  assert.doesNotMatch(forgotten.detail, /0\.38/);
+  assert.equal(forgotten.command, '');
+
+  const noPath = diagnoseUnmatched({
+    root: '/home/u/wt/old',
+    main: '/home/u/code/streams',
+    list: [{ name: 'default', path: '', main: false }, { name: 'old', path: '', main: false }],
+    current: { tracked: true, name: 'old', recordedRoot: '' },
+    userHome: '/home/u',
+  });
+  assert.equal(noPath.kind, 'no-recorded-path');
+  assert.match(noPath.detail, /recorded path/i);
+  assert.equal(noPath.command, 'jj -R /home/u/code/streams workspace forget -- old');
+
+  const unsupported = diagnoseUnmatched({
+    root: '/home/u/wt/w1',
+    main: '/home/u/code/streams',
+    listErr: 'Error: Keyword `root` doesn\'t exist',
+    userHome: '/home/u',
+  });
+  assert.equal(unsupported.kind, 'unsupported-jj');
+  assert.match(unsupported.title, /0\.38\+/);
+
+  const listErr = diagnoseUnmatched({
+    root: '/home/u/wt/w1',
+    main: '/home/u/code/streams',
+    listErr: 'Error: repo corrupted',
+    userHome: '/home/u',
+  });
+  assert.equal(listErr.kind, 'list-error');
+  assert.equal(listErr.detail, 'Error: repo corrupted');
 });

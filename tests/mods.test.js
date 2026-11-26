@@ -823,6 +823,51 @@ test('Finish runs pane cleanup even when all terminals already exited before rem
   assert.ok(h.actions.some(a => a.name === 'space.close' && a.args.id === 's1'));
 });
 
+test('Finish diagnoses moved folders, forgotten workspaces, and pre-0.38 jj without misleading messages', async () => {
+  // Moved folder: on disk at /r/w1, but jj records workspace "old-name" at /r/old-name.
+  const hMoved = finishFixture({}, (cmd, args, opts) => {
+    if (cmd === 'jj' && args.includes('workspace') && args.includes('list')) {
+      if (opts?.cwd === '/r/w1') return ok(JSON.stringify({ name: 'old-name', root: '/r/old-name' }) + '\n');
+      return ok(
+        JSON.stringify({ name: 'default', root: '/r/main' }) + '\n' +
+        JSON.stringify({ name: 'old-name', root: '/r/old-name' }) + '\n',
+      );
+    }
+  });
+  await hMoved.drain();
+  assert.equal(hMoved.view.phase, 'error');
+  assert.equal(hMoved.view.errorInfo.kind, 'moved');
+  assert.match(hMoved.view.error, /old-name/);
+  assert.match(hMoved.view.error, /\/r\/old-name/);
+  assert.doesNotMatch(hMoved.view.error, /0\.38/);
+  assert.equal(hMoved.view.errorInfo.command, 'jj -R /r/main workspace forget -- old-name');
+  assert.ok(hMoved.logs.some(l => l.includes('jj-finish:')));
+
+  // Forgotten workspace: .jj/repo still exists on disk, but currentWorkspace returns empty stdout.
+  const hForgotten = finishFixture({}, (cmd, args, opts) => {
+    if (cmd === 'jj' && args.includes('workspace') && args.includes('list')) {
+      if (opts?.cwd === '/r/w1') return { code: 0, stdout: '', stderr: "Workspace `w1` doesn't have a working-copy commit\n" };
+      return ok(JSON.stringify({ name: 'default', root: '/r/main' }) + '\n');
+    }
+  });
+  await hForgotten.drain();
+  assert.equal(hForgotten.view.phase, 'error');
+  assert.equal(hForgotten.view.errorInfo.kind, 'forgotten');
+  assert.match(hForgotten.view.error, /no longer tracked/i);
+  assert.doesNotMatch(hForgotten.view.error, /0\.38/);
+
+  // Pre-0.38 jj failing on the `root` template keyword.
+  const hOldJj = finishFixture({}, (cmd, args) => {
+    if (cmd === 'jj' && args.includes('workspace') && args.includes('list')) {
+      return fail('Error: Keyword `root` doesn\'t exist');
+    }
+  });
+  await hOldJj.drain();
+  assert.equal(hOldJj.view.phase, 'error');
+  assert.equal(hOldJj.view.errorInfo.kind, 'unsupported-jj');
+  assert.match(hOldJj.view.error, /0\.38\+/);
+});
+
 // ---- jj-menu & jj-new-menu ----
 
 test('jj-menu uses keyed selection across async splice, shows mod.open:jj-workspace shortcut, omits folder on space click, and keys jj-finish', async () => {

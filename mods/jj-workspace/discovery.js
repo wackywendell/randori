@@ -100,7 +100,9 @@ export class RepoDiscovery {
       this.emit({ type: "RepoLoaded", key: repo.key, list });
     } catch (e) {
       if (this.isClosed()) return;
-      this.emit({ type: "RepoFailed", key: repo.key, message: e?.message || String(e) });
+      const message = e?.message || String(e);
+      console.log(`jj-workspace: ${repo.main}: ${message}`);
+      this.emit({ type: "RepoFailed", key: repo.key, message });
     } finally {
       this.loadingKeys.delete(repo.key);
     }

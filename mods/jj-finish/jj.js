@@ -226,3 +226,51 @@ export async function workspaces(main, on, { exec }, { synthesizeDefault = true 
   return out;
 }
 // workspaces:end
+
+// Inspect the current checkout's workspace entry directly from `root`.
+// Used only on the unmatched-workspace error path so Finish can distinguish
+// moved/renamed folders, forgotten workspaces, and missing recorded paths
+// without adding work to the normal path.
+export async function currentWorkspace(root, on, { exec }) {
+  const m = machineOf(on);
+  let r = await exec(
+    "jj",
+    [
+      "--ignore-working-copy",
+      "workspace",
+      "list",
+      "-T",
+      'if(current_workspace, json({"name" => name, "root" => root}) ++ "\\n")',
+    ],
+    { cwd: root, on: m, timeout: 10_000 },
+  );
+  if (
+    r.code !== 0 &&
+    /No such method|doesn't have a method|Method `current_workspace`|Keyword `current_workspace`|unknown keyword/i.test(r.stderr)
+  ) {
+    r = await exec(
+      "jj",
+      [
+        "--ignore-working-copy",
+        "workspace",
+        "list",
+        "-T",
+        'if(target.current_working_copy(), json({"name" => name, "root" => root}) ++ "\\n")',
+      ],
+      { cwd: root, on: m, timeout: 10_000 },
+    );
+  }
+  if (r.code !== 0) {
+    return { error: r.stderr.trim() || `jj workspace list exited ${r.code}` };
+  }
+  const lines = r.stdout.split("\n").map((l) => l.trim()).filter(Boolean);
+  if (lines.length === 0) {
+    const mName = r.stderr.match(/Workspace `([^`]+)` doesn't have a working-copy commit/);
+    return { tracked: false, name: mName?.[1] ?? "" };
+  }
+  // A real jj invocation with `if(current_workspace, ...)` emits at most one
+  // line. Ignore ambiguous multi-line responses (such as coarse test fakes).
+  if (lines.length > 1) return null;
+  const w = JSON.parse(lines[0]);
+  return { tracked: true, name: w.name || "", recordedRoot: w.root || "" };
+}
