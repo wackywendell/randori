@@ -217,6 +217,19 @@ export function load(name, data = {}) {
     } },
     Textarea: { new: element }, Popover: { new: id => element().id(id) },
     Input: { new: element },
+    TextView: {
+      html: (id, html) => {
+        const plain = String(html).replace(/<[^>]+>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+        const el = element().id(id).child(plain);
+        el.calls.html = [html];
+        return el;
+      },
+      markdown: (id, md) => {
+        const el = element().id(id).child(String(md));
+        el.calls.markdown = [md];
+        return el;
+      },
+    },
     ScrollHandle: { new: () => { const scrolled = []; return { scrolled, scroll_to_item(i) { scrolled.push(i); } }; } },
     Scrollbar: { vertical: element },
     Checkbox: { new: id => element().id(id) },

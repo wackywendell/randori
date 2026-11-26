@@ -8,7 +8,7 @@
 //   query or clicking the chip returns to Flat Search.
 
 import { View, div, svg } from "gpui-kit";
-import { v_flex, h_flex, Input, InputState, ScrollHandle, Scrollbar } from "gpui-base";
+import { v_flex, h_flex, Input, InputState, ScrollHandle, Scrollbar, TextView } from "gpui-base";
 import {
   spaces,
   panes,
@@ -32,6 +32,21 @@ import {
   buildLinkScript,
 } from "./core.js";
 import { RepoDiscovery, readLayoutSettings, hasLocalBookmark } from "./discovery.js";
+
+function escHtml(text) {
+  return String(text ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+function selectableText(id, text) {
+  return TextView.html(id, `<span>${escHtml(text)}</span>`).selectable(true);
+}
+
+function withAlpha(color, alpha) {
+  if (typeof color !== "string") return null;
+  if (/^#[0-9a-f]{6}$/i.test(color)) return `${color}${alpha}`;
+  if (/^#[0-9a-f]{8}$/i.test(color)) return `${color.slice(0, 7)}${alpha}`;
+  return color;
+}
 
 function parseCfg(raw) {
   const p = raw && typeof raw === "object" ? raw : {};
@@ -411,7 +426,13 @@ export default class Workspace extends View {
     }
 
     if (it.kind === "error") {
-      return div().id(it.key).px(10).py(6).text_size(12).text_color(t.blocked || t.muted).child(it.message);
+      return div()
+        .id(it.key)
+        .px(10)
+        .py(6)
+        .text_size(12)
+        .text_color(t.blocked || t.muted)
+        .child(selectableText(`${it.key}-text`, it.message));
     }
 
     // Compact native-picker single-line selectable row (h 34, rounded 7).
@@ -587,12 +608,14 @@ export default class Workspace extends View {
           div()
             .id("wt-error")
             .px(10)
-            .py(6)
-            .rounded(6)
-            .bg(t.surface)
+            .py(7)
+            .rounded(7)
+            .border_1()
+            .bg(withAlpha(t.blocked, "14") || t.surface)
+            .border_color(withAlpha(t.blocked, "40") || t.border)
             .text_size(12)
             .text_color(t.blocked || t.accent)
-            .child(bannerError),
+            .child(selectableText("wt-error-text", bannerError)),
         ),
       )
       .child(

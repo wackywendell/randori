@@ -868,6 +868,67 @@ test('Finish diagnoses moved folders, forgotten workspaces, and pre-0.38 jj with
   assert.match(hOldJj.view.error, /0\.38\+/);
 });
 
+test('Finish error card and Workspace inline errors use selectable TextViews, Close label, and clipboard copy', async () => {
+  const hMoved = finishFixture({}, (cmd, args, opts) => {
+    if (cmd === 'jj' && args.includes('workspace') && args.includes('list')) {
+      if (opts?.cwd === '/r/w1') return ok(JSON.stringify({ name: 'old-name', root: '/r/old-name' }) + '\n');
+      return ok(
+        JSON.stringify({ name: 'default', root: '/r/main' }) + '\n' +
+        JSON.stringify({ name: 'old-name', root: '/r/old-name' }) + '\n',
+      );
+    }
+  });
+  await hMoved.drain();
+  const tree = hMoved.render();
+  assert.ok(byId(tree, 'finish-error-card'));
+  assert.deepEqual(byId(tree, 'finish-error-detail')?.calls.selectable, [true]);
+  assert.deepEqual(byId(tree, 'finish-error-row-0')?.calls.selectable, [true]);
+  assert.deepEqual(byId(tree, 'finish-error-cmd')?.calls.selectable, [true]);
+  assert.deepEqual(words(byId(tree, 'finish-cancel')), ['Close']);
+
+  byId(tree, 'finish-error-copy-cmd').handlers.on_click({}, hMoved.cx);
+  assert.equal(hMoved.clipboard.at(-1), 'jj -R /r/main workspace forget -- old-name');
+  assert.deepEqual(words(byId(hMoved.render(), 'finish-error-copy-cmd')), ['Copied']);
+
+  byId(hMoved.render(), 'finish-error-copy-all').handlers.on_click({}, hMoved.cx);
+  assert.match(hMoved.clipboard.at(-1), /Workspace folder moved/);
+  assert.deepEqual(words(byId(hMoved.render(), 'finish-error-copy-all')), ['Copied']);
+
+  // Inline error in confirm phase is also selectable.
+  const hInline = finishFixture({}, (cmd, args) => {
+    if (cmd === 'jj' && args[0] === 'status') return fail('working copy locked');
+  });
+  await hInline.drain();
+  hInline.keyDown(hInline.render(), 'enter');
+  await hInline.drain();
+  const inlineTree = hInline.render();
+  assert.deepEqual(byId(inlineTree, 'finish-inline-error-text')?.calls.selectable, [true]);
+  assert.deepEqual(words(byId(inlineTree, 'finish-cancel')), ['Cancel']);
+
+  // Workspace dialog banner error is also selectable.
+  const wWs = world((cmd, args) => {
+    if (cmd === 'jj' && args.includes('workspace') && args.includes('list')) {
+      return ok(JSON.stringify({ name: 'default', root: '/r/main' }) + '\n');
+    }
+    if (cmd === 'jj' && args.includes('bookmark')) return fail('bookmark list boom');
+  });
+  const hWs = load('jj-workspace', {
+    spaces: [space('s1', '/r/main')],
+    panes: [pane('s1', '/r/main')],
+    focused: { space: 's1', pane: 'p1' },
+    props: { space: 's1', overlay: 'ws-err' },
+    exec: wWs.exec,
+    readTextFile: wWs.readTextFile,
+  });
+  await hWs.drain();
+  hWs.inputs[0].emit('change', 'feat-x');
+  hWs.inputs[0].emit('submit');
+  await hWs.drain();
+  const wsTree = hWs.render();
+  assert.deepEqual(byId(wsTree, 'wt-error-text')?.calls.selectable, [true]);
+  assert.ok(hWs.logs.some(l => l.includes('jj-workspace:')));
+});
+
 // ---- jj-menu & jj-new-menu ----
 
 test('jj-menu uses keyed selection across async splice, shows mod.open:jj-workspace shortcut, omits folder on space click, and keys jj-finish', async () => {

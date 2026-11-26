@@ -5,7 +5,7 @@
 // killing, waits for those terminals to exit, and removes the workspace.
 
 import { View, div, svg } from "gpui-kit";
-import { v_flex, h_flex, ScrollHandle, Scrollbar } from "gpui-base";
+import { v_flex, h_flex, ScrollHandle, Scrollbar, TextView } from "gpui-base";
 import {
   spaces,
   panes,
@@ -35,6 +35,21 @@ import {
 
 const EXIT_POLL_MS = 100;
 const EXIT_TIMEOUT_MS = 10_000;
+
+function escHtml(text) {
+  return String(text ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+function selectableText(id, text) {
+  return TextView.html(id, `<span>${escHtml(text)}</span>`).selectable(true);
+}
+
+function withAlpha(color, alpha) {
+  if (typeof color !== "string") return null;
+  if (/^#[0-9a-f]{6}$/i.test(color)) return `${color}${alpha}`;
+  if (/^#[0-9a-f]{8}$/i.test(color)) return `${color.slice(0, 7)}${alpha}`;
+  return color;
+}
 
 export class DriftError extends Error {
   constructor(added, allDirect) {
@@ -79,6 +94,7 @@ export default class Finish extends View {
     this.acknowledged = new Set();
     this.error = "";
     this.errorInfo = null;
+    this.copiedKey = null;
     this.step = "";
     this.waitHandle = null;
 
@@ -305,8 +321,132 @@ export default class Finish extends View {
     this.phase = "error";
     this.errorInfo = report;
     this.error = report.detail || report.title;
+    this.copiedKey = null;
     console.log(`jj-finish: ${report.title}: ${this.error}`);
     cx.notify();
+  }
+
+  copyText(text, key, cx) {
+    if (!text) return;
+    cx.write_to_clipboard(text);
+    this.copiedKey = key;
+    cx.notify();
+  }
+
+  renderError(t) {
+    const info = this.errorInfo ?? plainErrorReport("Unable to finish workspace", this.error || "Unable to finish workspace.");
+    const tintBg = withAlpha(t.blocked, "14") || t.surface;
+    const tintBorder = withAlpha(t.blocked, "40") || t.border;
+    return v_flex()
+      .id("finish-error-view")
+      .flex_1()
+      .min_h(0)
+      .overflow_y_scrollbar()
+      .gap(10)
+      .child(
+        v_flex()
+          .id("finish-error-card")
+          .p(12)
+          .gap(8)
+          .rounded(10)
+          .border_1()
+          .bg(tintBg)
+          .border_color(tintBorder)
+          .child(div().text_size(12.8).font_semibold().text_color(t.foreground).child(info.title))
+          .when(Boolean(info.detail), (el) =>
+            el.child(
+              div()
+                .text_size(12.5)
+                .line_height("18px")
+                .text_color(t.muted)
+                .child(selectableText("finish-error-detail", info.detail)),
+            ),
+          )
+          .when(Boolean(info.rows?.length), (el) =>
+            el.child(
+              v_flex()
+                .p(8)
+                .gap(4)
+                .rounded(6)
+                .bg(t.background || t.surface)
+                .border_1()
+                .border_color(t.border)
+                .children(
+                  info.rows.map((r, i) =>
+                    h_flex()
+                      .id(`finish-error-row-wrap-${i}`)
+                      .gap(8)
+                      .items_start()
+                      .child(div().w(72).flex_none().text_size(11.5).text_color(t.dim).child(r.label))
+                      .child(
+                        div()
+                          .flex_1()
+                          .min_w(0)
+                          .text_size(11.5)
+                          .text_color(t.foreground)
+                          .child(selectableText(`finish-error-row-${i}`, r.value)),
+                      ),
+                  ),
+                ),
+            ),
+          ),
+      )
+      .when(Boolean(info.hint || info.command), (el) =>
+        el.child(
+          v_flex()
+            .gap(6)
+            .px(2)
+            .when(Boolean(info.hint), (hintEl) =>
+              hintEl.child(
+                div()
+                  .text_size(12)
+                  .line_height("17px")
+                  .text_color(t.muted)
+                  .child(selectableText("finish-error-hint", info.hint)),
+              ),
+            )
+            .when(Boolean(info.command), (cmdEl) =>
+              cmdEl.child(
+                h_flex()
+                  .gap(8)
+                  .items_center()
+                  .px(10)
+                  .py(6)
+                  .rounded(6)
+                  .bg(t.surface)
+                  .border_1()
+                  .border_color(t.border)
+                  .child(
+                    div()
+                      .flex_1()
+                      .min_w(0)
+                      .text_size(12)
+                      .text_color(t.foreground)
+                      .child(selectableText("finish-error-cmd", info.command)),
+                  )
+                  .child(
+                    div()
+                      .id("finish-error-copy-cmd")
+                      .flex_none()
+                      .px(10)
+                      .py(4)
+                      .rounded(6)
+                      .bg(t.raised || t.surface)
+                      .text_size(12)
+                      .text_color(t.foreground)
+                      .cursor_pointer()
+                      .hover((s) => s.bg(t.hover))
+                      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+                      .on_click((_e, cx) => {
+                        cx.stop_propagation();
+                        this.copyText(info.command, "cmd", cx);
+                      })
+                      .child(this.copiedKey === "cmd" ? "Copied" : "Copy"),
+                  ),
+              ),
+            ),
+        ),
+      );
   }
 
   // Wait for every direct terminal address on `this.on` to leave `terminals()`.
@@ -538,9 +678,7 @@ export default class Finish extends View {
       .when(this.phase === "loading", (el) =>
         el.child(div().flex_1().py(16).text_color(t.dim).child("Inspecting jj workspaces…")),
       )
-      .when(this.phase === "error", (el) =>
-        el.child(div().flex_1().py(8).text_color(t.blocked || t.muted).child(this.error || "Unable to finish workspace.")),
-      )
+      .when(this.phase === "error", (el) => el.child(this.renderError(t)))
       .when(this.phase === "confirm" || this.phase === "running", (el) =>
         el
           .when(multi, (el) =>
@@ -677,7 +815,19 @@ export default class Finish extends View {
           ),
       )
       .when(Boolean(this.error) && this.phase === "confirm", (el) =>
-        el.child(div().text_size(12).text_color(t.blocked || t.accent).child(this.error)),
+        el.child(
+          div()
+            .id("finish-inline-error")
+            .px(10)
+            .py(7)
+            .rounded(7)
+            .border_1()
+            .bg(withAlpha(t.blocked, "14") || t.surface)
+            .border_color(withAlpha(t.blocked, "40") || t.border)
+            .text_size(12)
+            .text_color(t.blocked || t.accent)
+            .child(selectableText("finish-inline-error-text", this.error)),
+        ),
       )
       .when(this.phase === "running" && Boolean(this.step), (el) =>
         el.child(div().text_size(12).text_color(t.muted).child(this.step)),
@@ -703,6 +853,28 @@ export default class Finish extends View {
           .child(
             h_flex()
               .gap(8)
+              .when(this.phase === "error" && Boolean(this.errorInfo?.copyText || this.error), (el) =>
+                el.child(
+                  div()
+                    .id("finish-error-copy-all")
+                    .px(10)
+                    .py(5)
+                    .rounded(6)
+                    .border_1()
+                    .border_color(t.border)
+                    .bg(t.raised || t.surface)
+                    .text_size(12)
+                    .text_color(t.foreground)
+                    .cursor_pointer()
+                    .hover((s) => s.bg(t.hover))
+                    .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+                    .on_click((_e, cx) => {
+                      cx.stop_propagation();
+                      this.copyText(this.errorInfo?.copyText || this.error, "all", cx);
+                    })
+                    .child(this.copiedKey === "all" ? "Copied" : "Copy details"),
+                ),
+              )
               .child(
                 div()
                   .id("finish-cancel")
@@ -711,15 +883,16 @@ export default class Finish extends View {
                   .rounded(6)
                   .border_1()
                   .border_color(t.border)
+                  .bg(t.raised || t.popover)
                   .text_size(12)
                   .text_color(this.phase === "running" ? t.dim : t.foreground)
-                  .when(this.phase !== "running", (btn) => btn.hover((s) => s.bg(t.hover)))
+                  .when(this.phase !== "running", (btn) => btn.cursor_pointer().hover((s) => s.bg(t.hover)))
                   .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
                   .on_click((_e, cx) => {
                     cx.stop_propagation();
                     if (this.phase !== "running") this.dismiss();
                   })
-                  .child("Cancel"),
+                  .child(this.phase === "error" ? "Close" : "Cancel"),
               )
               .when(this.phase === "confirm" || this.phase === "running", (el) =>
                 el.child(
@@ -732,6 +905,7 @@ export default class Finish extends View {
                     .text_size(12)
                     .font_semibold()
                     .text_color(this.phase === "running" ? t.dim : t.solid_foreground || t.accent_foreground || t.foreground)
+                    .when(this.phase === "confirm", (btn) => btn.cursor_pointer().hover((s) => s.opacity(0.88)))
                     .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
                     .on_click((_e, cx) => {
                       cx.stop_propagation();
